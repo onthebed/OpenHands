@@ -437,6 +437,18 @@ def convert_tool_call_to_string(tool_call: dict) -> str:
     return ret
 
 
+def _get_tool_parameter_metadata(fn: dict) -> tuple[dict, set[str], dict]:
+    parameters = fn.get('parameters', {})
+    properties = parameters.get('properties', {})
+    required_params = set(parameters.get('required', []))
+    defaults = {
+        param_name: param_info['default']
+        for param_name, param_info in properties.items()
+        if 'default' in param_info
+    }
+    return properties, required_params, defaults
+
+
 def convert_tools_to_description(tools: list[dict]) -> str:
     ret = ''
     for i, tool in enumerate(tools):
@@ -449,12 +461,11 @@ def convert_tools_to_description(tools: list[dict]) -> str:
 
         if 'parameters' in fn:
             ret += 'Parameters:\n'
-            properties = fn['parameters'].get('properties', {})
-            required_params = set(fn['parameters'].get('required', []))
+            properties, required_params, defaults = _get_tool_parameter_metadata(fn)
 
             for j, (param_name, param_info) in enumerate(properties.items()):
-                # Indicate required/optional in parentheses with type
-                is_required = param_name in required_params
+                # Treat schema defaults as optional for prompting purposes.
+                is_required = param_name in required_params and param_name not in defaults
                 param_status = 'required' if is_required else 'optional'
                 param_type = param_info.get('type', 'string')
 
@@ -624,21 +635,13 @@ def _extract_and_validate_params(
     matching_tool: dict, param_matches: Iterable[re.Match], fn_name: str
 ) -> dict:
     params = {}
-    # Parse and validate parameters
-    required_params = set()
-    if 'parameters' in matching_tool and 'required' in matching_tool['parameters']:
-        required_params = set(matching_tool['parameters'].get('required', []))
+    properties, required_params, defaults = _get_tool_parameter_metadata(matching_tool)
 
-    allowed_params = set()
-    if 'parameters' in matching_tool and 'properties' in matching_tool['parameters']:
-        allowed_params = set(matching_tool['parameters']['properties'].keys())
+    allowed_params = set(properties.keys())
 
-    param_name_to_type = {}
-    if 'parameters' in matching_tool and 'properties' in matching_tool['parameters']:
-        param_name_to_type = {
-            name: val.get('type', 'string')
-            for name, val in matching_tool['parameters']['properties'].items()
-        }
+    param_name_to_type = {
+        name: val.get('type', 'string') for name, val in properties.items()
+    }
 
     # Collect parameters
     found_params = set()
@@ -675,20 +678,21 @@ def _extract_and_validate_params(
                 pass
 
         # Enum check
-        if 'enum' in matching_tool['parameters']['properties'][param_name]:
-            if (
-                param_value
-                not in matching_tool['parameters']['properties'][param_name]['enum']
-            ):
+        if 'enum' in properties[param_name]:
+            if param_value not in properties[param_name]['enum']:
                 raise FunctionCallValidationError(
-                    f"Parameter '{param_name}' is expected to be one of {matching_tool['parameters']['properties'][param_name]['enum']}."
+                    f"Parameter '{param_name}' is expected to be one of {properties[param_name]['enum']}."
                 )
 
         params[param_name] = param_value
         found_params.add(param_name)
 
+    for param_name, default_value in defaults.items():
+        if param_name not in params:
+            params[param_name] = default_value
+
     # Check all required parameters are present
-    missing_params = required_params - found_params
+    missing_params = required_params - set(params.keys())
     if missing_params:
         raise FunctionCallValidationError(
             f"Missing required parameters for function '{fn_name}': {missing_params}"

@@ -788,6 +788,57 @@ def test_convert_non_fncall_messages_to_fncall_messages():
     assert converted == FNCALL_MESSAGES
 
 
+def test_convert_non_fncall_messages_uses_schema_defaults_for_missing_params():
+    tools = [
+        {
+            'type': 'function',
+            'function': {
+                'name': 'execute_bash',
+                'description': 'Execute a bash command in the terminal.',
+                'parameters': {
+                    'type': 'object',
+                    'properties': {
+                        'command': {
+                            'type': 'string',
+                            'description': 'The bash command to execute.',
+                        },
+                        'security_risk': {
+                            'type': 'integer',
+                            'description': 'Predicted security risk level.',
+                            'default': -1,
+                        },
+                    },
+                    'required': ['command', 'security_risk'],
+                },
+            },
+        }
+    ]
+    non_fncall_messages = [
+        {'role': 'system', 'content': 'system'},
+        {'role': 'user', 'content': 'Run pwd'},
+        {
+            'role': 'assistant',
+            'content': '<function=execute_bash>\n<parameter=command>pwd</parameter>\n</function>',
+        },
+    ]
+
+    converted = convert_non_fncall_messages_to_fncall_messages(
+        non_fncall_messages, tools
+    )
+
+    assert converted[-1]['tool_calls'] == [
+        {
+            'index': 1,
+            'id': 'toolu_01',
+            'type': 'function',
+            'function': {
+                'name': 'execute_bash',
+                'arguments': '{"command": "pwd", "security_risk": -1}',
+            },
+        }
+    ]
+
+
 def test_two_way_conversion_nonfn_to_fn_to_nonfn():
     non_fncall_copy = copy.deepcopy(NON_FNCALL_MESSAGES)
     converted_fncall = convert_non_fncall_messages_to_fncall_messages(
